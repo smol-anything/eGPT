@@ -1,0 +1,69 @@
+# GPT ~125M parameters  (online streaming — no local dataset download needed)
+#
+# Launch:
+#   torchrun --nproc_per_node=4 -m hfGPT.train config=configs/gpt_125M.yaml
+#
+# CLI overrides:
+#   ... training.batch_size=8 data.dataset_name="your/dataset"
+
+name: gpt_125M
+dump_dir: runs/gpt_125M
+
+model:
+  dim: 768
+  n_layers: 16
+  n_heads: 12         # head_dim = 768/12 = 64  (power-of-2)
+  n_kv_heads: 4       # grouped-query attention; set == n_heads for standard MHA
+  ffn_multiplier: 4.0
+  multiple_of: 256
+  max_seq_len: 2048
+  norm_eps: 1.0e-5
+  rope_theta: 10000.0
+  weight_tying: false
+  vocab_size: -1      # auto-filled from tokenizer at runtime
+
+data:
+  dataset_name: "HuggingFaceFW/fineweb-edu"
+  dataset_config: "sample-10BT"
+  dataset_split: "train"
+  text_column: "text"
+
+  offline: false          # set true + tokenized_dir to use offline mode
+  tokenized_dir: null
+
+  seq_len: 2048
+  batch_size: 4           # per-GPU micro-batch
+  seed: 42
+  num_proc: 8
+
+  tokenizer:
+    type: bytes           # bytes | huggingface | sentencepiece
+    name_or_path: null    # HF model name or path to SP .model (if not bytes)
+
+training:
+  steps: 100000
+  seed: 42
+  grad_acc_steps: 4       # effective batch = batch_size × grad_acc_steps × n_gpus
+  lr: 3.0e-4
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  warmup_steps: 2000
+  lr_min_ratio: 0.1       # final lr = lr × lr_min_ratio
+  model_dtype: bf16       # bf16 | fp32
+  compile: false          # torch.compile gives ~15% speedup; requires warmup
+
+parallelism:
+  backend: ddp            # ddp (default) | fsdp (for larger models / tight memory)
+
+checkpoint:
+  every: 1000
+  keep: 3
+  resume: null            # path to a checkpoint dir to resume from; null = auto-detect
+
+logging:
+  every: 10
+  wandb_project: null     # set to enable W&B logging
+  wandb_entity: null
+  wandb_tags: []

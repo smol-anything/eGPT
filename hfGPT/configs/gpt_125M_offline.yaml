@@ -1,0 +1,75 @@
+# GPT ~125M parameters  (offline mode — tokenize once, reuse every run)
+#
+# Step 1 — tokenize once (CPU, run before training, only needed once):
+#   python - <<'EOF'
+#   import sys; sys.argv = ["", "config=configs/gpt_125M_offline.yaml"]
+#   from hfGPT.train import load_config
+#   from hfGPT.data import offline_tokenize
+#   cfg = load_config(sys.argv[1:])
+#   offline_tokenize(cfg.data)
+#   EOF
+#
+# Step 2 — train (tokenization is skipped automatically if cache exists):
+#   torchrun --nproc_per_node=4 -m hfGPT.train config=configs/gpt_125M_offline.yaml
+
+name: gpt_125M_offline
+dump_dir: runs/gpt_125M_offline
+
+model:
+  dim: 768
+  n_layers: 16
+  n_heads: 12
+  n_kv_heads: 4
+  ffn_multiplier: 4.0
+  multiple_of: 256
+  max_seq_len: 2048
+  norm_eps: 1.0e-5
+  rope_theta: 10000.0
+  weight_tying: false
+  vocab_size: -1
+
+data:
+  dataset_name: "HuggingFaceFW/fineweb-edu"
+  dataset_config: "sample-10BT"
+  dataset_split: "train"
+  text_column: "text"
+
+  offline: true
+  tokenized_dir: data/fineweb_edu_tokenized  # binary cache is written here once
+
+  seq_len: 2048
+  batch_size: 4
+  seed: 42
+  num_proc: 8
+
+  tokenizer:
+    type: bytes
+    name_or_path: null
+
+training:
+  steps: 100000
+  seed: 42
+  grad_acc_steps: 4
+  lr: 3.0e-4
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  warmup_steps: 2000
+  lr_min_ratio: 0.1
+  model_dtype: bf16
+  compile: false
+
+parallelism:
+  backend: ddp
+
+checkpoint:
+  every: 1000
+  keep: 3
+  resume: null
+
+logging:
+  every: 10
+  wandb_project: null
+  wandb_entity: null
+  wandb_tags: []

@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Training outputs
+runs/
+data/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
