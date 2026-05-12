@@ -1,11 +1,8 @@
-"""
-hfGPT pre-training script.  Zero dependencies on lingua.
+"""hfGPT pre-training.  Zero dependencies outside this package and PyTorch.
 
-Launch (single node):
-    torchrun --nproc_per_node=<N> -m apps.hfGPT.train config=apps/hfGPT/configs/gpt_125M.yaml
-
-CLI overrides use dot-notation and take precedence over the config file:
-    ... model.dim=512 training.batch_size=8 data.offline=true
+Launch:
+    torchrun --nproc_per_node=<N> -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
+    torchrun --nproc_per_node=<N> -m hfGPT.train config=... model.dim=512 training.lr=1e-4
 """
 
 import contextlib
@@ -38,13 +35,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ── Configs ───────────────────────────────────────────────────────────────────
-
 @dataclass
 class TrainingConfig:
     steps: int = 100_000
     seed: int = 42
-    grad_acc_steps: int = 4        # micro-steps per optimizer update
+    grad_acc_steps: int = 4
     lr: float = 3e-4
     weight_decay: float = 0.1
     beta1: float = 0.9
@@ -53,7 +48,7 @@ class TrainingConfig:
     warmup_steps: int = 2_000
     lr_min_ratio: float = 0.1      # final lr = lr * lr_min_ratio
     model_dtype: str = "bf16"      # bf16 | fp32
-    compile: bool = False          # torch.compile for ~15% speedup
+    compile: bool = False
 
 
 @dataclass
@@ -63,14 +58,14 @@ class ParallelismConfig:
 
 @dataclass
 class CheckpointConfig:
-    every: int = 1_000             # save every N optimizer steps
-    keep: int = 3                  # number of recent checkpoints to retain
-    resume: Optional[str] = None   # path to checkpoint dir to resume from
+    every: int = 1_000
+    keep: int = 3
+    resume: Optional[str] = None   # explicit path; None = auto-detect latest
 
 
 @dataclass
 class LoggingConfig:
-    every: int = 10                # log every N optimizer steps
+    every: int = 10
     wandb_project: Optional[str] = None
     wandb_entity: Optional[str] = None
     wandb_tags: List[str] = field(default_factory=list)
@@ -87,8 +82,6 @@ class RunConfig:
     checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
-
-# ── Config loading ────────────────────────────────────────────────────────────
 
 def _parse_value(v: str) -> Any:
     if v.lower() in ("true", "yes"):   return True
@@ -118,13 +111,13 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 def _from_dict(cls, data: dict):
-    """Recursively instantiate a dataclass from a (possibly nested) dict."""
+    """Recursively instantiate a dataclass from a nested dict."""
     if not dataclasses.is_dataclass(cls):
         return data
     import typing
-    hints   = typing.get_type_hints(cls)
-    flds    = {f.name: f for f in dataclasses.fields(cls)}
-    kwargs  = {}
+    hints  = typing.get_type_hints(cls)
+    flds   = {f.name: f for f in dataclasses.fields(cls)}
+    kwargs = {}
     for name, fld in flds.items():
         val = data.get(name)
         if val is None:
@@ -156,21 +149,13 @@ def load_config(argv: List[str]) -> RunConfig:
         with open(config_path) as f:
             cfg_dict = yaml.safe_load(f) or {}
 
-    cfg_dict = _deep_merge(cfg_dict, overrides)
-    return _from_dict(RunConfig, cfg_dict)
+    return _from_dict(RunConfig, _deep_merge(cfg_dict, overrides))
 
-
-# ── Distributed setup ─────────────────────────────────────────────────────────
 
 def setup_distributed():
-    """
-    Returns (rank, local_rank, world_size).
-    Works with torchrun (sets RANK / LOCAL_RANK / WORLD_SIZE env vars).
-    Falls back to single-GPU when those vars are absent.
-    """
+    """Returns (rank, local_rank, world_size).  Falls back to single-GPU when not using torchrun."""
     if "RANK" not in os.environ:
         return 0, 0, 1
-
     dist.init_process_group(backend="nccl")
     rank       = dist.get_rank()
     local_rank = int(os.environ["LOCAL_RANK"])
@@ -188,8 +173,6 @@ def barrier():
         dist.barrier()
 
 
-# ── LR schedule (cosine with linear warmup) ───────────────────────────────────
-
 def get_lr(step: int, cfg: TrainingConfig) -> float:
     if step < cfg.warmup_steps:
         return cfg.lr * max(step, 1) / cfg.warmup_steps
@@ -199,21 +182,11 @@ def get_lr(step: int, cfg: TrainingConfig) -> float:
     return min_lr + cosine * (cfg.lr - min_lr)
 
 
-# ── Model setup ───────────────────────────────────────────────────────────────
-
-def build_model(
-    cfg: RunConfig,
-    local_rank: int,
-) -> tuple[nn.Module, nn.Module]:
-    """
-    Instantiate GPT, move to GPU, wrap with DDP or FSDP.
-    Returns (wrapped_model, raw_model) where raw_model is the unwrapped GPT
-    (needed for state_dict access with DDP).
-    """
-    dtype = torch.bfloat16 if cfg.training.model_dtype == "bf16" else torch.float32
+def build_model(cfg: RunConfig, local_rank: int) -> tuple[nn.Module, nn.Module]:
+    """Returns (wrapped_model, raw_model).  raw_model is needed for state_dict with DDP."""
+    dtype  = torch.bfloat16 if cfg.training.model_dtype == "bf16" else torch.float32
     device = torch.device(f"cuda:{local_rank}")
-
-    raw = GPT(cfg.model).to(device=device, dtype=dtype)
+    raw    = GPT(cfg.model).to(device=device, dtype=dtype)
 
     if cfg.training.compile:
         raw = torch.compile(raw)
@@ -227,11 +200,7 @@ def build_model(
         from torch.distributed.fsdp.wrap import transformer_auto_wrap_policy
         import functools
 
-        mp = MixedPrecision(
-            param_dtype=dtype,
-            reduce_dtype=dtype,
-            buffer_dtype=dtype,
-        )
+        mp = MixedPrecision(param_dtype=dtype, reduce_dtype=dtype, buffer_dtype=dtype)
         wrap_policy = functools.partial(
             transformer_auto_wrap_policy,
             transformer_layer_cls={TransformerBlock},
@@ -249,29 +218,19 @@ def build_model(
     return model, raw
 
 
-# ── Optimizer ─────────────────────────────────────────────────────────────────
-
 def build_optimizer(model: nn.Module, cfg: TrainingConfig) -> torch.optim.Optimizer:
-    decay_params = [
-        p for n, p in model.named_parameters()
-        if p.requires_grad and p.dim() >= 2
-    ]
-    nodecay_params = [
-        p for n, p in model.named_parameters()
-        if p.requires_grad and p.dim() < 2
-    ]
+    decay    = [p for n, p in model.named_parameters() if p.requires_grad and p.dim() >= 2]
+    no_decay = [p for n, p in model.named_parameters() if p.requires_grad and p.dim() < 2]
     return torch.optim.AdamW(
         [
-            {"params": decay_params,   "weight_decay": cfg.weight_decay},
-            {"params": nodecay_params, "weight_decay": 0.0},
+            {"params": decay,    "weight_decay": cfg.weight_decay},
+            {"params": no_decay, "weight_decay": 0.0},
         ],
         lr=cfg.lr,
         betas=(cfg.beta1, cfg.beta2),
         fused=True,
     )
 
-
-# ── Checkpointing ─────────────────────────────────────────────────────────────
 
 def _ckpt_dir(dump_dir: str, step: int) -> Path:
     return Path(dump_dir) / "checkpoints" / f"step_{step:010d}"
@@ -294,7 +253,6 @@ def save_checkpoint(
             FullStateDictConfig,
             StateDictType,
             FullyShardedDataParallel as FSDP,
-            FullOptimStateDictConfig,
         )
         sdcfg = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
         with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT, sdcfg):
@@ -312,11 +270,10 @@ def save_checkpoint(
             json.dumps({"step": step, "dataloader": dataloader.state_dict()})
         )
         (out / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
-        logger.info(f"Checkpoint saved → {out}")
+        logger.info(f"checkpoint → {out}")
 
     barrier()
 
-    # Remove old checkpoints (keep last N)
     if is_master(rank):
         ckpt_root = Path(cfg.dump_dir) / "checkpoints"
         saved = sorted(ckpt_root.iterdir(), key=lambda p: p.stat().st_mtime)
@@ -333,23 +290,21 @@ def load_checkpoint(
     is_fsdp: bool,
     rank: int,
 ) -> int:
-    """Loads checkpoint and returns the step to resume from."""
     ckpt = Path(ckpt_dir)
-    logger.info(f"Resuming from {ckpt}")
+    logger.info(f"resuming from {ckpt}")
 
     if is_fsdp:
         from torch.distributed.fsdp import (
             FullStateDictConfig,
             StateDictType,
             FullyShardedDataParallel as FSDP,
-            FullOptimStateDictConfig,
         )
         with FSDP.state_dict_type(
             model, StateDictType.FULL_STATE_DICT,
-            FullStateDictConfig(rank0_only=False)
+            FullStateDictConfig(rank0_only=False),
         ):
             model.load_state_dict(torch.load(ckpt / "model.pt", map_location="cpu"))
-        full_osd = torch.load(ckpt / "optimizer.pt", map_location="cpu")
+        full_osd    = torch.load(ckpt / "optimizer.pt", map_location="cpu")
         sharded_osd = FSDP.scatter_full_optim_state_dict(full_osd, model)
         optimizer.load_state_dict(sharded_osd)
     else:
@@ -370,11 +325,9 @@ def find_latest_checkpoint(dump_dir: str) -> Optional[str]:
     return str(saved[-1]) if saved else None
 
 
-# ── Training loop ─────────────────────────────────────────────────────────────
-
 def train(cfg: RunConfig):
     rank, local_rank, world_size = setup_distributed()
-    device = torch.device(f"cuda:{local_rank}")
+    device  = torch.device(f"cuda:{local_rank}")
     is_fsdp = cfg.parallelism.backend == "fsdp"
 
     torch.manual_seed(cfg.training.seed + rank)
@@ -384,38 +337,30 @@ def train(cfg: RunConfig):
         Path(cfg.dump_dir).mkdir(parents=True, exist_ok=True)
         (Path(cfg.dump_dir) / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
 
-    # ── Tokenizer & vocab size ────────────────────────────────────────────────
     tokenizer = build_tokenizer(cfg.data.tokenizer)
     cfg.model.vocab_size = tokenizer.vocab_size
     cfg.model.max_seq_len = cfg.data.seq_len
 
-    logger.info(f"Vocab size: {tokenizer.vocab_size}")
     logger.info(
-        f"Model: {cfg.model.n_layers}L × {cfg.model.dim}d × {cfg.model.n_heads}H  "
-        f"(~{GPT(cfg.model).num_params() / 1e6:.1f}M params)"
+        f"model: {cfg.model.n_layers}L × {cfg.model.dim}d × {cfg.model.n_heads}H  "
+        f"(~{GPT(cfg.model).num_params() / 1e6:.1f}M params)  vocab={tokenizer.vocab_size}"
     )
 
-    # ── Offline tokenization (rank 0 only, then barrier) ─────────────────────
     if cfg.data.offline:
         if is_master(rank):
             offline_tokenize(cfg.data)
         barrier()
 
-    # ── Model + optimizer ─────────────────────────────────────────────────────
     model, raw_model = build_model(cfg, local_rank)
-    optimizer = build_optimizer(model, cfg.training)
+    optimizer  = build_optimizer(model, cfg.training)
     dataloader = DataLoader(cfg.data, rank=rank, world_size=world_size)
 
-    # ── Resume from checkpoint ────────────────────────────────────────────────
     resume_dir = cfg.checkpoint.resume or find_latest_checkpoint(cfg.dump_dir)
     start_step = 0
     if resume_dir and Path(resume_dir).exists():
-        start_step = load_checkpoint(
-            resume_dir, model, optimizer, dataloader, is_fsdp, rank
-        )
-        logger.info(f"Resumed from step {start_step}")
+        start_step = load_checkpoint(resume_dir, model, optimizer, dataloader, is_fsdp, rank)
+        logger.info(f"resumed from step {start_step}")
 
-    # ── WandB ─────────────────────────────────────────────────────────────────
     use_wandb = bool(cfg.logging.wandb_project) and is_master(rank)
     if use_wandb:
         import wandb
@@ -428,17 +373,15 @@ def train(cfg: RunConfig):
             resume="allow",
         )
 
-    # ── Training loop ─────────────────────────────────────────────────────────
-    data_iter = iter(dataloader)
-    step      = start_step
-    t0        = time.perf_counter()
+    data_iter        = iter(dataloader)
+    step             = start_step
+    t0               = time.perf_counter()
     tokens_since_log = 0
 
-    logger.info(f"Training from step {start_step} to {cfg.training.steps} …")
+    logger.info(f"training from step {start_step} to {cfg.training.steps}")
     model.train()
 
     while step < cfg.training.steps:
-        # Set LR for this step
         lr = get_lr(step, cfg.training)
         for pg in optimizer.param_groups:
             pg["lr"] = lr
@@ -446,12 +389,11 @@ def train(cfg: RunConfig):
         optimizer.zero_grad(set_to_none=True)
         step_loss = 0.0
 
-        # Gradient accumulation
         for micro_step in range(cfg.training.grad_acc_steps):
             x, y = next(data_iter)
             x, y = x.to(device), y.to(device)
 
-            # Disable gradient sync for all but the last micro-step (DDP / FSDP)
+            # skip gradient sync for all but the last micro-step
             sync_ctx = (
                 model.no_sync()
                 if micro_step < cfg.training.grad_acc_steps - 1 and dist.is_initialized()
@@ -471,12 +413,10 @@ def train(cfg: RunConfig):
         optimizer.step()
         step += 1
 
-        # ── Logging ───────────────────────────────────────────────────────────
         if step % cfg.logging.every == 0 and is_master(rank):
             dt    = time.perf_counter() - t0
             tok_s = tokens_since_log / dt
             flops = GPT.flops_per_token(cfg.model) * tok_s
-
             log = {
                 "step": step,
                 "loss": round(step_loss, 4),
@@ -486,29 +426,23 @@ def train(cfg: RunConfig):
                 "TFLOPS": round(flops / 1e12, 2),
             }
             logger.info(
-                f"step {step:>7d}  loss {log['loss']:>7.4f}  "
-                f"lr {lr:.2e}  grad {log['grad_norm']:.2e}  "
-                f"tok/s {tok_s:.2e}  TFLOPS {log['TFLOPS']:.1f}"
+                f"step {step:>7d}  loss {log['loss']:>7.4f}  lr {lr:.2e}  "
+                f"grad {log['grad_norm']:.2e}  tok/s {tok_s:.2e}  TFLOPS {log['TFLOPS']:.1f}"
             )
             if use_wandb:
                 import wandb
                 wandb.log(log, step=step)
-
             tokens_since_log = 0
             t0 = time.perf_counter()
 
-        # ── Checkpoint ────────────────────────────────────────────────────────
         if step % cfg.checkpoint.every == 0:
             save_checkpoint(cfg, step, model, optimizer, dataloader, rank, is_fsdp)
 
-    # Final checkpoint
     save_checkpoint(cfg, step, model, optimizer, dataloader, rank, is_fsdp)
     if use_wandb:
         import wandb
         wandb.finish()
 
-
-# ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
     cfg = load_config(sys.argv[1:])

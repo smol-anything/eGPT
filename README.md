@@ -19,7 +19,14 @@ No framework lock-in — pure PyTorch with DDP and FSDP support.
 
 ## Installation
 
+**Requirements:** Python ≥ 3.11, PyTorch ≥ 2.5, CUDA-capable GPU(s).
+
+### conda
+
 ```bash
+conda create -n hfgpt python=3.11 -y
+conda activate hfgpt
+
 git clone git@github.com:macabdul9/hfGPT.git
 cd hfGPT
 pip install -e .
@@ -29,7 +36,31 @@ pip install -e ".[sentencepiece]"   # SentencePiece tokenizer support
 pip install -e ".[huggingface]"     # HuggingFace AutoTokenizer support
 ```
 
-**Requirements:** Python ≥ 3.11, PyTorch ≥ 2.5, CUDA-capable GPU(s).
+### uv
+
+```bash
+git clone git@github.com:macabdul9/hfGPT.git
+cd hfGPT
+
+uv venv --python 3.11
+source .venv/bin/activate
+
+uv pip install -e .
+
+# Optional extras
+uv pip install -e ".[sentencepiece]"
+uv pip install -e ".[huggingface]"
+```
+
+PyTorch with CUDA is not always pulled in automatically by the extras metadata.
+If `torch` is not already installed in your environment, install it manually:
+
+```bash
+# CUDA 12.1
+pip install torch --index-url https://download.pytorch.org/whl/cu121
+# or with uv
+uv pip install torch --index-url https://download.pytorch.org/whl/cu121
+```
 
 ---
 
@@ -76,6 +107,16 @@ torchrun --nproc_per_node=4 -m hfGPT.train \
     data.batch_size=8 \
     parallelism.backend=fsdp \
     logging.wandb_project=my-project
+```
+
+### Launch script
+
+`scripts/pretrain.sh` wraps the above with environment variable overrides:
+
+```bash
+bash scripts/pretrain.sh                              # defaults (4 GPUs, gpt_125M config)
+N_GPUS=8 BACKEND=fsdp bash scripts/pretrain.sh
+N_GPUS=2 CONFIG=hfGPT/configs/gpt_125M.yaml LR=1e-4 bash scripts/pretrain.sh
 ```
 
 ---

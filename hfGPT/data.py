@@ -1,23 +1,12 @@
-"""
-Dataset loading for hfGPT.
+"""Data pipeline for hfGPT.
 
-Two modes controlled by DataConfig.offline:
+Two modes:
+  online  — stream from HuggingFace Hub, tokenize and pack on-the-fly.
+  offline — tokenize once to a flat binary, memory-map on every subsequent run.
 
-  online  (default) – stream from HuggingFace Hub; tokenize and pack on-the-fly.
-                       No local storage required.  Each GPU rank gets an
-                       independently seeded shuffle so data is non-overlapping.
-
-  offline           – tokenize the full dataset once into a flat binary file,
-                       then memory-map it for zero-copy reads on every future run.
-                       Ideal for large datasets that will be trained on repeatedly.
-                       Run offline_tokenize() once before training starts.
-
-Both modes expose the same DataLoader interface and produce
-(input_ids, labels) pairs of shape (batch_size, seq_len).
-
-Checkpoint resumption:
-  DataLoader.state_dict() / DataLoader.load_state_dict() let the training
-  script save and restore data-pipeline position alongside model weights.
+Both expose the same DataLoader and yield (input_ids, labels) tensors of shape
+(batch_size, seq_len).  DataLoader.state_dict() saves pipeline position so
+training can resume exactly where it left off.
 """
 
 import functools
@@ -34,39 +23,31 @@ from hfGPT.tokenizer import Tokenizer, TokenizerConfig, build_tokenizer
 
 logger = logging.getLogger(__name__)
 
-# ── Config ────────────────────────────────────────────────────────────────────
+_TOKENS_FILE = "tokens.bin"
+_META_FILE   = "meta.json"
+
 
 @dataclass
 class DataConfig:
-    # HuggingFace dataset coordinates
     dataset_name: str = ""
     dataset_config: Optional[str] = None   # e.g. "sample-10BT" for fineweb-edu
     dataset_split: str = "train"
     text_column: str = "text"
 
-    # offline tokenization
     offline: bool = False
     tokenized_dir: Optional[str] = None    # where to save/load tokens.bin + meta.json
 
-    # shape
     seq_len: int = 2048
     batch_size: int = 4                    # per-GPU micro-batch size
     seed: int = 42
 
-    # HuggingFace loading
     cache_dir: Optional[str] = None
     num_proc: int = 8                      # parallel workers for offline tokenization
 
     tokenizer: TokenizerConfig = field(default_factory=TokenizerConfig)
 
 
-# ── Offline: one-time tokenization ───────────────────────────────────────────
-
-_TOKENS_FILE = "tokens.bin"
-_META_FILE   = "meta.json"
-
-# Module-level tokenizer cache so datasets.map workers don't rebuild it on
-# every example.  Each worker process gets its own copy.
+# Worker-process tokenizer cache — avoids rebuilding on every mapped example.
 _worker_tok: Optional[Tokenizer] = None
 _worker_tok_cfg: Optional[tuple] = None
 
@@ -75,8 +56,7 @@ def _get_worker_tokenizer(tok_type: str, tok_path: Optional[str]) -> Tokenizer:
     global _worker_tok, _worker_tok_cfg
     key = (tok_type, tok_path)
     if _worker_tok_cfg != key:
-        cfg = TokenizerConfig(type=tok_type, name_or_path=tok_path)
-        _worker_tok = build_tokenizer(cfg)
+        _worker_tok = build_tokenizer(TokenizerConfig(type=tok_type, name_or_path=tok_path))
         _worker_tok_cfg = key
     return _worker_tok
 
@@ -87,16 +67,7 @@ def _map_tokenize(batch: dict, tok_type: str, tok_path: Optional[str], text_col:
 
 
 def offline_tokenize(cfg: DataConfig) -> Path:
-    """
-    Tokenize the HuggingFace dataset once and write to cfg.tokenized_dir.
-
-    Output:
-      {tokenized_dir}/tokens.bin  – flat uint32 array of all token IDs
-      {tokenized_dir}/meta.json   – metadata (num_tokens, vocab_size, …)
-
-    Idempotent: does nothing if the output already exists.
-    In distributed training, call this on rank 0 only then barrier.
-    """
+    """Tokenize dataset once and write to cfg.tokenized_dir.  Idempotent."""
     from datasets import load_dataset
 
     assert cfg.tokenized_dir, "tokenized_dir must be set for offline mode"
@@ -106,10 +77,10 @@ def offline_tokenize(cfg: DataConfig) -> Path:
     bin_path  = out / _TOKENS_FILE
     meta_path = out / _META_FILE
     if bin_path.exists() and meta_path.exists():
-        logger.info(f"[offline] Tokenized data found at {out} — skipping.")
+        logger.info(f"tokenized data found at {out} — skipping")
         return out
 
-    logger.info(f"[offline] Loading {cfg.dataset_name!r} …")
+    logger.info(f"loading {cfg.dataset_name!r} ...")
     dataset = load_dataset(
         cfg.dataset_name,
         name=cfg.dataset_config,
@@ -124,17 +95,17 @@ def offline_tokenize(cfg: DataConfig) -> Path:
         tok_path=cfg.tokenizer.name_or_path,
         text_col=cfg.text_column,
     )
-    logger.info(f"[offline] Tokenizing {len(dataset):,} examples with {cfg.num_proc} workers …")
+    logger.info(f"tokenizing {len(dataset):,} examples with {cfg.num_proc} workers ...")
     tokenized = dataset.map(
         fn,
         batched=True,
         batch_size=512,
         num_proc=cfg.num_proc,
         remove_columns=dataset.column_names,
-        desc="Tokenizing",
+        desc="tokenizing",
     )
 
-    logger.info("[offline] Concatenating …")
+    logger.info("concatenating ...")
     total = sum(len(row) for row in tokenized["input_ids"])
     buf = np.empty(total, dtype=np.uint32)
     pos = 0
@@ -143,24 +114,19 @@ def offline_tokenize(cfg: DataConfig) -> Path:
         buf[pos : pos + len(arr)] = arr
         pos += len(arr)
 
-    logger.info(f"[offline] Writing {total:,} tokens → {bin_path}")
+    logger.info(f"writing {total:,} tokens → {bin_path}")
     buf.tofile(bin_path)
 
     tok = build_tokenizer(cfg.tokenizer)
-    meta_path.write_text(
-        json.dumps({
-            "num_tokens": int(total),
-            "vocab_size": tok.vocab_size,
-            "tokenizer_type": cfg.tokenizer.type,
-            "dataset_name": cfg.dataset_name,
-            "dataset_config": cfg.dataset_config,
-        }, indent=2)
-    )
-    logger.info("[offline] Done.")
+    meta_path.write_text(json.dumps({
+        "num_tokens": int(total),
+        "vocab_size": tok.vocab_size,
+        "tokenizer_type": cfg.tokenizer.type,
+        "dataset_name": cfg.dataset_name,
+        "dataset_config": cfg.dataset_config,
+    }, indent=2))
     return out
 
-
-# ── Internal sequence generators ──────────────────────────────────────────────
 
 def _offline_sequences(
     cfg: DataConfig,
@@ -169,19 +135,17 @@ def _offline_sequences(
     start_epoch: int,
     start_local_pos: int,
 ) -> Iterator[np.ndarray]:
-    """
-    Yields token pairs (seq_len, 2) from a memory-mapped binary file.
+    """Yields (seq_len, 2) token pairs from a memory-mapped binary file.
 
-    The file is split into world_size equal stripes; each rank owns one.
-    Within its stripe the rank shuffles sequence order every epoch with a
-    deterministic seed so training is non-repetitive but reproducible.
+    The file is split into world_size equal stripes; each rank owns one stripe.
+    The rank shuffles its stripe every epoch with a deterministic seed.
     """
     meta = json.loads((Path(cfg.tokenized_dir) / _META_FILE).read_text())
     tokens = np.memmap(
         Path(cfg.tokenized_dir) / _TOKENS_FILE,
-        dtype=np.uint32, mode="r", shape=(meta["num_tokens"],)
+        dtype=np.uint32, mode="r", shape=(meta["num_tokens"],),
     )
-    stride = cfg.seq_len + 1
+    stride     = cfg.seq_len + 1
     total_seqs = (meta["num_tokens"] - 1) // stride
     per_rank   = total_seqs // world_size
     r_start    = rank * per_rank
@@ -196,9 +160,9 @@ def _offline_sequences(
         rng.shuffle(idx)
 
         for local_pos in range(start_pos, len(idx)):
-            t0  = int(idx[local_pos]) * stride
+            t0    = int(idx[local_pos]) * stride
             chunk = tokens[t0 : t0 + stride].astype(np.int64)
-            yield np.stack([chunk[:-1], chunk[1:]], axis=1)  # (seq_len, 2)
+            yield np.stack([chunk[:-1], chunk[1:]], axis=1)
 
         epoch    += 1
         start_pos = 0
@@ -209,11 +173,10 @@ def _online_sequences(
     rank: int,
     start_sequences: int,
 ) -> Iterator[np.ndarray]:
-    """
-    Streams from HuggingFace, tokenizes and packs into seq_len sequences.
+    """Streams from HuggingFace Hub, tokenizes, and packs into seq_len chunks.
 
-    On resume, fast-forwards past start_sequences by counting (not by running
-    the model), which is bounded by the checkpoint interval.
+    On resume, fast-forwards by counting emitted sequences up to start_sequences
+    rather than re-running the model — bounded by the checkpoint interval.
     """
     from datasets import load_dataset
 
@@ -230,7 +193,7 @@ def _online_sequences(
     produced = 0
 
     if start_sequences:
-        logger.info(f"[online] Rank {rank}: fast-forwarding {start_sequences:,} sequences …")
+        logger.info(f"rank {rank}: fast-forwarding {start_sequences:,} sequences ...")
 
     for example in dataset:
         buf.extend(tok.encode(example[cfg.text_column], add_bos=True, add_eos=True))
@@ -241,36 +204,26 @@ def _online_sequences(
             produced += 1
 
             if produced <= start_sequences:
-                continue   # fast-forward without yielding
+                continue  # fast-forward without yielding
 
             arr = np.array(chunk, dtype=np.int64)
-            yield np.stack([arr[:-1], arr[1:]], axis=1)  # (seq_len, 2)
+            yield np.stack([arr[:-1], arr[1:]], axis=1)
 
-
-# ── DataLoader ────────────────────────────────────────────────────────────────
 
 class DataLoader:
-    """
-    Stateful infinite dataloader.
+    """Stateful infinite dataloader.
 
     Yields (input_ids, labels) CPU tensors of shape (batch_size, seq_len).
-    Move them to GPU in the training loop.
-
-    State is preserved across checkpoints via state_dict() / load_state_dict().
-    Call iter(dataloader) after load_state_dict() to restart from saved position.
+    State is serializable via state_dict() / load_state_dict() for checkpointing.
     """
 
     def __init__(self, cfg: DataConfig, rank: int, world_size: int):
         self.cfg        = cfg
         self.rank       = rank
         self.world_size = world_size
-        # offline state
-        self._epoch     = 0
-        self._local_pos = 0
-        # online state
+        self._epoch         = 0
+        self._local_pos     = 0
         self._seqs_produced = 0
-
-    # ── Public iteration ──────────────────────────────────────────────────────
 
     def __iter__(self) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         if self.cfg.offline:
@@ -279,9 +232,7 @@ class DataLoader:
                 self._epoch, self._local_pos,
             )
         else:
-            seq_gen = _online_sequences(
-                self.cfg, self.rank, self._seqs_produced,
-            )
+            seq_gen = _online_sequences(self.cfg, self.rank, self._seqs_produced)
         yield from self._batch(seq_gen)
 
     def _batch(
@@ -295,14 +246,12 @@ class DataLoader:
             else:
                 self._seqs_produced += 1
             if len(buf) == self.cfg.batch_size:
-                batch = np.stack(buf)          # (B, seq_len, 2)
+                batch = np.stack(buf)   # (B, seq_len, 2)
                 yield (
                     torch.from_numpy(batch[:, :, 0]),  # input_ids
                     torch.from_numpy(batch[:, :, 1]),  # labels
                 )
                 buf = []
-
-    # ── Checkpoint state ──────────────────────────────────────────────────────
 
     def state_dict(self) -> dict:
         if self.cfg.offline:

@@ -1,14 +1,4 @@
-"""
-LLaMA-style GPT model.
-
-Architecture choices:
-  - RMSNorm instead of LayerNorm
-  - Rotary positional embeddings (RoPE)
-  - Grouped-query attention (GQA) — set n_kv_heads == n_heads for standard MHA
-  - SwiGLU feed-forward network
-  - No bias in linear layers
-  - PyTorch scaled_dot_product_attention for efficient causal attention
-"""
+"""LLaMA-style GPT: RMSNorm, RoPE, GQA, SwiGLU, no bias."""
 
 import math
 from dataclasses import dataclass
@@ -19,25 +9,21 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-# ── Config ────────────────────────────────────────────────────────────────────
-
 @dataclass
 class ModelConfig:
     vocab_size: int = -1          # set from tokenizer before instantiation
     dim: int = 768
     n_layers: int = 12
-    n_heads: int = 12             # query heads
-    n_kv_heads: int = 12          # key/value heads; < n_heads enables GQA
+    n_heads: int = 12
+    n_kv_heads: int = 12          # set < n_heads to enable GQA
     head_dim: Optional[int] = None  # defaults to dim // n_heads
-    ffn_multiplier: float = 4.0   # hidden_dim ≈ dim * ffn_multiplier * 2/3
+    ffn_multiplier: float = 4.0
     multiple_of: int = 256        # rounds FFN hidden dim up to this multiple
     max_seq_len: int = 2048
     norm_eps: float = 1e-5
     rope_theta: float = 10000.0
-    weight_tying: bool = False    # tie input embedding and output projection
+    weight_tying: bool = False
 
-
-# ── Primitives ────────────────────────────────────────────────────────────────
 
 class RMSNorm(nn.Module):
     def __init__(self, dim: int, eps: float = 1e-5):
@@ -67,8 +53,6 @@ def _apply_rotary_emb(
     return rotate(xq), rotate(xk)
 
 
-# ── Attention ─────────────────────────────────────────────────────────────────
-
 class Attention(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -92,8 +76,7 @@ class Attention(nn.Module):
 
         xq, xk = _apply_rotary_emb(xq, xk, freqs_cis[:T])
 
-        # Expand KV heads to match Q heads (GQA → MHA view)
-        if self.n_rep > 1:
+        if self.n_rep > 1:  # expand KV heads to match Q heads for GQA
             xk = xk.repeat_interleave(self.n_rep, dim=2)
             xv = xv.repeat_interleave(self.n_rep, dim=2)
 
@@ -103,11 +86,8 @@ class Attention(nn.Module):
         xv = xv.transpose(1, 2)
 
         out = F.scaled_dot_product_attention(xq, xk, xv, is_causal=True)
-        out = out.transpose(1, 2).contiguous().view(B, T, -1)
-        return self.wo(out)
+        return self.wo(out.transpose(1, 2).contiguous().view(B, T, -1))
 
-
-# ── Feed-forward ──────────────────────────────────────────────────────────────
 
 class FeedForward(nn.Module):
     def __init__(self, cfg: ModelConfig):
@@ -123,8 +103,6 @@ class FeedForward(nn.Module):
         return self.w2(F.silu(self.w1(x)) * self.w3(x))
 
 
-# ── Transformer block ─────────────────────────────────────────────────────────
-
 class TransformerBlock(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -139,12 +117,10 @@ class TransformerBlock(nn.Module):
         return x
 
 
-# ── Full model ────────────────────────────────────────────────────────────────
-
 class GPT(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
-        assert cfg.vocab_size > 0, "Set vocab_size before instantiating GPT"
+        assert cfg.vocab_size > 0, "set vocab_size before instantiating GPT"
         self.cfg = cfg
         head_dim = cfg.head_dim or (cfg.dim // cfg.n_heads)
 
@@ -164,9 +140,7 @@ class GPT(nn.Module):
     def _init_weights(self):
         std = self.cfg.dim ** -0.5
         for m in self.modules():
-            if isinstance(m, nn.Linear):
-                nn.init.trunc_normal_(m.weight, std=std, a=-3 * std, b=3 * std)
-            elif isinstance(m, nn.Embedding):
+            if isinstance(m, (nn.Linear, nn.Embedding)):
                 nn.init.trunc_normal_(m.weight, std=std, a=-3 * std, b=3 * std)
 
     def forward(
@@ -174,10 +148,6 @@ class GPT(nn.Module):
         input_ids: torch.Tensor,
         targets: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """
-        input_ids : (B, T)
-        targets   : (B, T) — when provided, returns scalar CE loss; else returns logits.
-        """
         x = self.embed(input_ids)
         for layer in self.layers:
             x = layer(x, self.freqs_cis)
@@ -186,11 +156,7 @@ class GPT(nn.Module):
 
         if targets is None:
             return logits
-
-        return F.cross_entropy(
-            logits.view(-1, logits.size(-1)).float(),
-            targets.reshape(-1),
-        )
+        return F.cross_entropy(logits.view(-1, logits.size(-1)).float(), targets.reshape(-1))
 
     def num_params(self, exclude_embedding: bool = True) -> int:
         n = sum(p.numel() for p in self.parameters())
@@ -202,10 +168,10 @@ class GPT(nn.Module):
 
     @staticmethod
     def flops_per_token(cfg: ModelConfig) -> int:
-        """Approximate FLOPs per token (6*params heuristic)."""
+        """Approximate FLOPs per token using the 6N heuristic."""
         head_dim = cfg.head_dim or (cfg.dim // cfg.n_heads)
-        attn = 4 * cfg.n_heads * head_dim * cfg.dim  # Q,K,V,O projections
+        attn = 4 * cfg.n_heads * head_dim * cfg.dim
         hidden = int(cfg.dim * cfg.ffn_multiplier * 2 / 3)
         hidden = cfg.multiple_of * math.ceil(hidden / cfg.multiple_of)
-        ffn = 3 * cfg.dim * hidden  # w1, w2, w3
+        ffn = 3 * cfg.dim * hidden
         return 2 * cfg.n_layers * (attn + ffn)

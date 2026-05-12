@@ -1,26 +1,15 @@
-"""
-Tokenizer abstractions for hfGPT.
-
-Supported backends:
-  bytes        – raw byte-level encoding; vocab_size=258 (BOS=256, EOS=257)
-  huggingface  – any tokenizer on the HuggingFace Hub via AutoTokenizer
-  sentencepiece – local SentencePiece .model file
-"""
+"""Tokenizer backends: bytes, HuggingFace AutoTokenizer, SentencePiece."""
 
 import abc
 from dataclasses import dataclass
 from typing import List, Optional
 
 
-# ── Config ────────────────────────────────────────────────────────────────────
-
 @dataclass
 class TokenizerConfig:
     type: str = "bytes"           # bytes | huggingface | sentencepiece
-    name_or_path: Optional[str] = None  # HF model name or path to SP .model file
+    name_or_path: Optional[str] = None
 
-
-# ── Abstract base ─────────────────────────────────────────────────────────────
 
 class Tokenizer(abc.ABC):
     vocab_size: int
@@ -28,18 +17,14 @@ class Tokenizer(abc.ABC):
     eos_id: Optional[int]
 
     @abc.abstractmethod
-    def encode(self, text: str, add_bos: bool = True, add_eos: bool = True) -> List[int]:
-        ...
+    def encode(self, text: str, add_bos: bool = True, add_eos: bool = True) -> List[int]: ...
 
     @abc.abstractmethod
-    def decode(self, ids: List[int]) -> str:
-        ...
+    def decode(self, ids: List[int]) -> str: ...
 
-
-# ── Bytes ─────────────────────────────────────────────────────────────────────
 
 class BytesTokenizer(Tokenizer):
-    """Encodes text as raw UTF-8 bytes.  BOS=256, EOS=257, vocab_size=258."""
+    """Raw UTF-8 bytes.  vocab_size=258  (BOS=256, EOS=257)."""
 
     vocab_size = 258
     bos_id = 256
@@ -54,11 +39,8 @@ class BytesTokenizer(Tokenizer):
         return ids
 
     def decode(self, ids: List[int]) -> str:
-        raw = bytes(i for i in ids if 0 <= i <= 255)
-        return raw.decode("utf-8", errors="replace")
+        return bytes(i for i in ids if 0 <= i <= 255).decode("utf-8", errors="replace")
 
-
-# ── HuggingFace ───────────────────────────────────────────────────────────────
 
 class HFTokenizer(Tokenizer):
     """Thin wrapper around any HuggingFace AutoTokenizer."""
@@ -82,8 +64,6 @@ class HFTokenizer(Tokenizer):
         return self._tok.decode(ids, skip_special_tokens=True)
 
 
-# ── SentencePiece ─────────────────────────────────────────────────────────────
-
 class SPTokenizer(Tokenizer):
     """SentencePiece tokenizer loaded from a local .model file."""
 
@@ -101,8 +81,6 @@ class SPTokenizer(Tokenizer):
     def decode(self, ids: List[int]) -> str:
         return self._sp.Decode(ids)
 
-
-# ── Factory ───────────────────────────────────────────────────────────────────
 
 def build_tokenizer(cfg: TokenizerConfig) -> Tokenizer:
     if cfg.type == "bytes":
