@@ -1,7 +1,7 @@
 """Tokenize a HuggingFace dataset once and save to disk for repeated training runs.
 
 Usage:
-    python scripts/tokenize_offline.py config=hfGPT/configs/gpt_125M_offline.yaml
+    python scripts/tokenize_offline.py config=eGPT/configs/gpt_125M_offline.yaml
     python scripts/tokenize_offline.py config=... data.tokenized_dir=data/tokens data.num_proc=16
 """
 
@@ -9,8 +9,8 @@ import sys
 import json
 from pathlib import Path
 
-from hfGPT.train import load_config
-from hfGPT.data import offline_tokenize
+from eGPT.train import load_config
+from eGPT.data import offline_tokenize
 
 
 def main():

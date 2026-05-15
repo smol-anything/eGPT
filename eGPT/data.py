@@ -1,4 +1,4 @@
-"""Data pipeline for hfGPT.
+"""Data pipeline for eGPT.
 
 Two modes:
   online  — stream from HuggingFace Hub, tokenize and pack on-the-fly.
@@ -19,7 +19,7 @@ from typing import Iterator, List, Optional
 import numpy as np
 import torch
 
-from hfGPT.tokenizer import Tokenizer, TokenizerConfig, build_tokenizer
+from eGPT.tokenizer import Tokenizer, TokenizerConfig, build_tokenizer
 
 logger = logging.getLogger(__name__)
 

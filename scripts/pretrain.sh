@@ -4,11 +4,11 @@
 # Usage:
 #   bash scripts/pretrain.sh
 #   N_GPUS=8 BACKEND=fsdp bash scripts/pretrain.sh
-#   CONFIG=hfGPT/configs/gpt_125M.yaml N_GPUS=2 bash scripts/pretrain.sh
+#   CONFIG=eGPT/configs/gpt_125M.yaml N_GPUS=2 bash scripts/pretrain.sh
 set -euo pipefail
 
 N_GPUS=${N_GPUS:-4}
-CONFIG=${CONFIG:-hfGPT/configs/gpt_125M.yaml}
+CONFIG=${CONFIG:-eGPT/configs/gpt_125M.yaml}
 NAME=${NAME:-gpt_125M}
 DUMP_DIR=${DUMP_DIR:-runs/${NAME}}
 BACKEND=${BACKEND:-ddp}
@@ -23,7 +23,7 @@ MODEL_DTYPE=${MODEL_DTYPE:-bf16}
 WANDB_PROJECT=${WANDB_PROJECT:-}
 
 EFFECTIVE_BATCH=$(( BATCH_SIZE * GRAD_ACC * N_GPUS ))
-echo "hfGPT  config=${CONFIG}  gpus=${N_GPUS}  backend=${BACKEND}  eff_batch=${EFFECTIVE_BATCH}"
+echo "eGPT  config=${CONFIG}  gpus=${N_GPUS}  backend=${BACKEND}  eff_batch=${EFFECTIVE_BATCH}"
 
 OVERRIDES=(
     "name=${NAME}"
@@ -42,6 +42,6 @@ OVERRIDES=(
 torchrun \
     --standalone \
     --nproc_per_node="${N_GPUS}" \
-    -m hfGPT.train \
+    -m eGPT.train \
     "config=${CONFIG}" \
     "${OVERRIDES[@]}"

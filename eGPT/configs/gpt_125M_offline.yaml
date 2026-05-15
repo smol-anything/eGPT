@@ -3,14 +3,14 @@
 # Step 1 — tokenize once (CPU, run before training, only needed once):
 #   python - <<'EOF'
 #   import sys; sys.argv = ["", "config=configs/gpt_125M_offline.yaml"]
-#   from hfGPT.train import load_config
-#   from hfGPT.data import offline_tokenize
+#   from eGPT.train import load_config
+#   from eGPT.data import offline_tokenize
 #   cfg = load_config(sys.argv[1:])
 #   offline_tokenize(cfg.data)
 #   EOF
 #
 # Step 2 — train (tokenization is skipped automatically if cache exists):
-#   torchrun --nproc_per_node=4 -m hfGPT.train config=configs/gpt_125M_offline.yaml
+#   torchrun --nproc_per_node=4 -m eGPT.train config=configs/gpt_125M_offline.yaml
 
 name: gpt_125M_offline
 dump_dir: runs/gpt_125M_offline
@@ -43,8 +43,8 @@ data:
   num_proc: 8
 
   tokenizer:
-    type: bytes
-    name_or_path: null
+    type: huggingface
+    name_or_path: google/byt5-small   # swap to: meta-llama/Meta-Llama-3-8B, gpt2, ./my-tokenizer
 
 training:
   steps: 100000

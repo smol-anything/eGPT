@@ -1,0 +1,56 @@
+# eGPT-500M  (~505M parameters)
+# dim=1536  layers=20  heads=12  kv_heads=4  head_dim=128  ffn_hidden=4096
+
+name: eGPT-500M-untrained
+dump_dir: runs/eGPT-500M
+
+model:
+  dim: 1536
+  n_layers: 20
+  n_heads: 12
+  n_kv_heads: 4
+  ffn_multiplier: 4.0
+  multiple_of: 256
+  max_seq_len: 2048
+  norm_eps: 1.0e-5
+  rope_theta: 10000.0
+  weight_tying: false
+  vocab_size: -1
+
+data:
+  dataset_name: ""
+  seq_len: 2048
+  batch_size: 4
+  seed: 42
+  num_proc: 8
+  tokenizer:
+    type: huggingface
+    name_or_path: google/byt5-small
+
+training:
+  steps: 100000
+  seed: 42
+  grad_acc_steps: 8
+  lr: 2.0e-4
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  warmup_steps: 2000
+  lr_min_ratio: 0.1
+  model_dtype: bf16
+  compile: false
+
+parallelism:
+  backend: fsdp
+
+checkpoint:
+  every: 1000
+  keep: 3
+  resume: null
+
+logging:
+  every: 10
+  wandb_project: null
+  wandb_entity: null
+  wandb_tags: []

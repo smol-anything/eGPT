@@ -1,7 +1,7 @@
 # GPT ~125M parameters  (online streaming — no local dataset download needed)
 #
 # Launch:
-#   torchrun --nproc_per_node=4 -m hfGPT.train config=configs/gpt_125M.yaml
+#   torchrun --nproc_per_node=4 -m eGPT.train config=configs/gpt_125M.yaml
 #
 # CLI overrides:
 #   ... training.batch_size=8 data.dataset_name="your/dataset"
@@ -37,8 +37,8 @@ data:
   num_proc: 8
 
   tokenizer:
-    type: bytes           # bytes | huggingface | sentencepiece
-    name_or_path: null    # HF model name or path to SP .model (if not bytes)
+    type: huggingface     # bytes | huggingface | sentencepiece
+    name_or_path: google/byt5-small   # swap to: meta-llama/Meta-Llama-3-8B, gpt2, ./my-tokenizer
 
 training:
   steps: 100000

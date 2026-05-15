@@ -237,3 +237,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+model_zoo/
+tokenizers/
+logs/
+
+# Claude Code
+.claude/settings.local.json

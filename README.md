@@ -1,4 +1,4 @@
-# hfGPT
+# eGPT
 
 A clean, self-contained LLM pre-training pipeline built on top of HuggingFace datasets.  
 No framework lock-in — pure PyTorch with DDP and FSDP support.
@@ -24,11 +24,11 @@ No framework lock-in — pure PyTorch with DDP and FSDP support.
 ### conda
 
 ```bash
-conda create -n hfgpt python=3.11 -y
-conda activate hfgpt
+conda create -n egpt python=3.11 -y
+conda activate egpt
 
-git clone git@github.com:macabdul9/hfGPT.git
-cd hfGPT
+git clone git@github.com:macabdul9/eGPT.git
+cd eGPT
 pip install -e .
 
 # Optional extras
@@ -39,8 +39,8 @@ pip install -e ".[huggingface]"     # HuggingFace AutoTokenizer support
 ### uv
 
 ```bash
-git clone git@github.com:macabdul9/hfGPT.git
-cd hfGPT
+git clone git@github.com:macabdul9/eGPT.git
+cd eGPT
 
 uv venv --python 3.11
 source .venv/bin/activate
@@ -69,13 +69,13 @@ uv pip install torch --index-url https://download.pytorch.org/whl/cu121
 ### Single GPU
 
 ```bash
-python -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
+python -m eGPT.train config=eGPT/configs/gpt_125M.yaml
 ```
 
 ### Multi-GPU (DDP, single node)
 
 ```bash
-torchrun --nproc_per_node=4 -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
+torchrun --nproc_per_node=4 -m eGPT.train config=eGPT/configs/gpt_125M.yaml
 ```
 
 ### Multi-node
@@ -84,12 +84,12 @@ torchrun --nproc_per_node=4 -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
 # Node 0 (master)
 torchrun --nnodes=2 --nproc_per_node=8 \
          --node_rank=0 --master_addr=<NODE0_IP> --master_port=29500 \
-         -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
+         -m eGPT.train config=eGPT/configs/gpt_125M.yaml
 
 # Node 1
 torchrun --nnodes=2 --nproc_per_node=8 \
          --node_rank=1 --master_addr=<NODE0_IP> --master_port=29500 \
-         -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
+         -m eGPT.train config=eGPT/configs/gpt_125M.yaml
 ```
 
 ### CLI overrides
@@ -97,8 +97,8 @@ torchrun --nnodes=2 --nproc_per_node=8 \
 Any config key can be overridden from the command line using dot-notation:
 
 ```bash
-torchrun --nproc_per_node=4 -m hfGPT.train \
-    config=hfGPT/configs/gpt_125M.yaml \
+torchrun --nproc_per_node=4 -m eGPT.train \
+    config=eGPT/configs/gpt_125M.yaml \
     name=my_run \
     model.dim=1024 \
     model.n_layers=24 \
@@ -116,7 +116,7 @@ torchrun --nproc_per_node=4 -m hfGPT.train \
 ```bash
 bash scripts/pretrain.sh                              # defaults (4 GPUs, gpt_125M config)
 N_GPUS=8 BACKEND=fsdp bash scripts/pretrain.sh
-N_GPUS=2 CONFIG=hfGPT/configs/gpt_125M.yaml LR=1e-4 bash scripts/pretrain.sh
+N_GPUS=2 CONFIG=eGPT/configs/gpt_125M.yaml LR=1e-4 bash scripts/pretrain.sh
 ```
 
 ---
@@ -124,7 +124,7 @@ N_GPUS=2 CONFIG=hfGPT/configs/gpt_125M.yaml LR=1e-4 bash scripts/pretrain.sh
 ## Configuration
 
 All settings live in a single YAML file.  
-See [`hfGPT/configs/gpt_125M.yaml`](hfGPT/configs/gpt_125M.yaml) for a fully annotated example.
+See [`eGPT/configs/gpt_125M.yaml`](eGPT/configs/gpt_125M.yaml) for a fully annotated example.
 
 ### Top-level keys
 
@@ -244,13 +244,13 @@ The binary cache is only written on the first run; subsequent runs skip tokeniza
 
 **Step 1 — tokenize (run once, no GPU needed):**
 ```bash
-python scripts/tokenize_offline.py config=hfGPT/configs/gpt_125M_offline.yaml
+python scripts/tokenize_offline.py config=eGPT/configs/gpt_125M_offline.yaml
 ```
 
 **Step 2 — train (uses cached tokens):**
 ```bash
-torchrun --nproc_per_node=4 -m hfGPT.train \
-    config=hfGPT/configs/gpt_125M_offline.yaml
+torchrun --nproc_per_node=4 -m eGPT.train \
+    config=eGPT/configs/gpt_125M_offline.yaml
 ```
 
 In distributed training, rank 0 runs the tokenizer and all other ranks wait at a barrier — no manual coordination needed.
@@ -300,13 +300,13 @@ runs/gpt_125M/checkpoints/step_0001000000/
 
 Resume automatically (picks up the latest checkpoint):
 ```bash
-torchrun --nproc_per_node=4 -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
+torchrun --nproc_per_node=4 -m eGPT.train config=eGPT/configs/gpt_125M.yaml
 ```
 
 Resume from a specific checkpoint:
 ```bash
-torchrun --nproc_per_node=4 -m hfGPT.train \
-    config=hfGPT/configs/gpt_125M.yaml \
+torchrun --nproc_per_node=4 -m eGPT.train \
+    config=eGPT/configs/gpt_125M.yaml \
     checkpoint.resume=runs/gpt_125M/checkpoints/step_0000500000
 ```
 
@@ -315,9 +315,9 @@ torchrun --nproc_per_node=4 -m hfGPT.train \
 ## Project Structure
 
 ```
-hfGPT/                   ← repo root
+eGPT/                   ← repo root
 ├── pyproject.toml
-├── hfGPT/               ← Python package
+├── eGPT/               ← Python package
 │   ├── tokenizer.py     tokenizer abstractions (bytes / HF / SP)
 │   ├── model.py         GPT model definition
 │   ├── data.py          dataset loading and tokenization pipeline

@@ -1,8 +1,8 @@
-"""hfGPT pre-training.  Zero dependencies outside this package and PyTorch.
+"""eGPT pre-training.  Zero dependencies outside this package and PyTorch.
 
 Launch:
-    torchrun --nproc_per_node=<N> -m hfGPT.train config=hfGPT/configs/gpt_125M.yaml
-    torchrun --nproc_per_node=<N> -m hfGPT.train config=... model.dim=512 training.lr=1e-4
+    torchrun --nproc_per_node=<N> -m eGPT.train config=eGPT/configs/gpt_125M.yaml
+    torchrun --nproc_per_node=<N> -m eGPT.train config=... model.dim=512 training.lr=1e-4
 """
 
 import contextlib
@@ -23,9 +23,9 @@ import torch.distributed as dist
 import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-from hfGPT.data import DataConfig, DataLoader, offline_tokenize
-from hfGPT.model import GPT, ModelConfig, TransformerBlock
-from hfGPT.tokenizer import TokenizerConfig, build_tokenizer
+from eGPT.data import DataConfig, DataLoader, offline_tokenize
+from eGPT.model import GPT, ModelConfig, TransformerBlock
+from eGPT.tokenizer import TokenizerConfig, build_tokenizer
 
 logging.basicConfig(
     level=logging.INFO,
@@ -73,8 +73,8 @@ class LoggingConfig:
 
 @dataclass
 class RunConfig:
-    name: str = "hfgpt"
-    dump_dir: str = "runs/hfgpt"
+    name: str = "egpt"
+    dump_dir: str = "runs/egpt"
     model: ModelConfig = field(default_factory=ModelConfig)
     data: DataConfig = field(default_factory=DataConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
